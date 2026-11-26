@@ -41,3 +41,113 @@ void change_can_signal_value(char signalName[], char value[])
 
   change_can_signal_value(signalName, parsedVal);
 }
+
+
+variables
+{
+  ethernetPacket _req;
+  byte resp_payload[1500];
+  long resp_payload_len = 0;
+  byte resp_received = 0;
+}
+
+void capture_some_ip_resp(ethernetPacket * pckt)
+{
+  byte rxUdpData[1500];
+  byte reqUdpData[1500];
+  word rxUdpLen, reqUdpLen;
+  word rxCopied, reqCopied;
+
+  word rxSrcPort, rxDstPort;
+  word reqSrcPort, reqDstPort;
+
+  word rxServiceId, reqServiceId;
+  word rxMethodId,  reqMethodId;
+  word rxSessionId, reqSessionId;
+  byte rxMsgType;
+
+  long payloadLen;
+  long i;
+
+  // 1. Guard: process only received UDP packets with at least a 16-byte SOME/IP header
+  if (pckt.dir != rx || !pckt.udp.IsAvailable() || !_req.udp.IsAvailable())
+  {
+    return;
+  }
+
+  if (pckt.udp.byteLength < 16 || _req.udp.byteLength < 16)
+  {
+    return;
+  }
+
+  // 2. Extract the entire UDP payload of both packets into byte arrays
+  if (pckt.udp.byteLength > elcount(rxUdpData))
+    rxUdpLen = elcount(rxUdpData);
+  else
+    rxUdpLen = (word)pckt.udp.byteLength;
+
+  if (_req.udp.byteLength > elcount(reqUdpData))
+    reqUdpLen = elcount(reqUdpData);
+  else
+    reqUdpLen = (word)_req.udp.byteLength;
+
+  rxCopied  = pckt.udp.GetData(0, rxUdpData, rxUdpLen);
+  reqCopied = _req.udp.GetData(0, reqUdpData, reqUdpLen);
+
+  if (rxCopied < 16 || reqCopied < 16)
+  {
+    return;
+  }
+
+  // 3. Extract Layer 4 ports
+  rxSrcPort  = pckt.udp.source;
+  rxDstPort  = pckt.udp.destination;
+  reqSrcPort = _req.udp.source;
+  reqDstPort = _req.udp.destination;
+
+  // 4. Extract SOME/IP header fields in big-endian (network byte order)
+  rxServiceId  = ((word)rxUdpData[0]  << 8) | rxUdpData[1];    // Bytes 0..1:   Service ID
+  reqServiceId = ((word)reqUdpData[0] << 8) | reqUdpData[1];
+
+  rxMethodId   = ((word)rxUdpData[2]  << 8) | rxUdpData[3];    // Bytes 2..3:   Method ID
+  reqMethodId  = ((word)reqUdpData[2] << 8) | reqUdpData[3];
+
+  rxSessionId  = ((word)rxUdpData[10]  << 8) | rxUdpData[11];  // Bytes 10..11: Session ID
+  reqSessionId = ((word)reqUdpData[10] << 8) | reqUdpData[11];
+
+  rxMsgType    = rxUdpData[14];                                // Byte 14:      Message Type (0x80 = RESPONSE)
+
+  // 5. Match Layer 4 ports (reversed)
+  if (rxSrcPort != reqDstPort || rxDstPort != reqSrcPort)
+  {
+    return;
+  }
+
+  // 6. Match Service ID, Method ID, Session ID, and RESPONSE message type
+  if (rxServiceId != reqServiceId ||
+      rxMethodId  != reqMethodId  ||
+      rxSessionId != reqSessionId ||
+      rxMsgType   != 0x80)
+  {
+    return;
+  }
+
+  // 7. Store SOME/IP payload (bytes starting at offset 16)
+  payloadLen = rxCopied - 16;
+  if (payloadLen > elcount(resp_payload))
+  {
+    payloadLen = elcount(resp_payload);
+  }
+
+  for (i = 0; i < payloadLen; i++)
+  {
+    resp_payload[i] = rxUdpData[16 + i];
+  }
+  for (i = payloadLen; i < elcount(resp_payload); i++)
+  {
+    resp_payload[i] = 0;
+  }
+
+  resp_payload_len = payloadLen;
+  resp_received = 1;
+}
